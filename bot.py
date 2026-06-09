@@ -4,7 +4,6 @@ import asyncio
 import logging
 import hashlib
 import aiohttp
-from datetime import datetime
 from html import unescape
 import re
 
@@ -66,10 +65,8 @@ def format_event(event: dict) -> str:
     duracion = event.get("duracion", "")
     impartido = event.get("impartido", "")
     descripcion = strip_html(event.get("descripcion", ""))
-    img_url = event.get("url_img", "")
     map_url = event.get("url_mapa", "")
 
-    free_spots = ""
     if aforo and aforo > 0:
         free_spots = f"🪑 Spots: {plazas}/{aforo} free"
     elif event.get("plazas_agotadas") == "1":
@@ -135,7 +132,7 @@ def event_id(event: dict) -> str:
 
 async def notify(bot: Bot, event: dict):
     text = format_event(event)
-    img_url = event.get("url_img")
+    img_url: str = event.get("url_img", "")
     try:
         if img_url:
             await bot.send_photo(
