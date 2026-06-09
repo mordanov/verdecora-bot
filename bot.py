@@ -3,13 +3,15 @@ import json
 import asyncio
 import logging
 import hashlib
+import time
 import aiohttp
 from html import unescape
 import re
 
-from telegram import Bot
+from telegram import Bot, Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
+from telegram.ext import Application, CommandHandler, ContextTypes
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,6 +25,8 @@ CHECK_INTERVAL = int(os.environ.get("CHECK_INTERVAL", "300"))  # seconds
 API_URL = "https://www.eventos-verdecora.link/front/mostrarEventosAbajo/28"
 
 STATE_FILE = "/data/seen_events.json"
+
+next_check_at: float = 0.0
 
 
 def load_seen_events() -> set:
@@ -153,14 +157,23 @@ async def notify(bot: Bot, event: dict):
         logger.error(f"Telegram send error: {e}")
 
 
-async def main():
-    bot = Bot(token=TELEGRAM_TOKEN)
+async def time_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    remaining = max(0, next_check_at - time.monotonic())
+    minutes, seconds = divmod(int(remaining), 60)
+    if minutes:
+        text = f"⏳ Next check in {minutes}m {seconds}s"
+    else:
+        text = f"⏳ Next check in {seconds}s"
+    await update.message.reply_text(text)
+
+
+async def check_loop(bot: Bot):
+    global next_check_at
     seen = load_seen_events()
     logger.info(
         f"Bot started. Poll interval: {CHECK_INTERVAL}s. Known events: {len(seen)}"
     )
 
-    # On first run with empty state: load existing events silently (no spam)
     first_run = len(seen) == 0
 
     async with aiohttp.ClientSession() as session:
@@ -171,7 +184,6 @@ async def main():
             new_events = [e for e in events if event_id(e) not in seen]
 
             if first_run:
-                # Seed state without notifying
                 for e in events:
                     seen.add(event_id(e))
                 save_seen_events(seen)
@@ -187,7 +199,18 @@ async def main():
                 else:
                     logger.info("No new events.")
 
+            next_check_at = time.monotonic() + CHECK_INTERVAL
             await asyncio.sleep(CHECK_INTERVAL)
+
+
+async def main():
+    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    app.add_handler(CommandHandler("time", time_command))
+
+    async with app:
+        await app.start()
+        await app.updater.start_polling()
+        await check_loop(app.bot)
 
 
 if __name__ == "__main__":
