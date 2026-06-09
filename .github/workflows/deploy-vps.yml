@@ -1,0 +1,116 @@
+name: Deploy to VPS
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-verdecora-bot
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+
+    steps:
+      - name: Setup SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H ${{ secrets.VPS_HOST }} >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Deploy
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || 22 }}
+          VPS_WEB_FOLDERS_DIR: ${{ secrets.VPS_WEB_FOLDERS_DIR }}
+          VPS_VERDECORA_BOT_DIR: ${{ secrets.VPS_VERDECORA_BOT_DIR }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          ssh -p "$VPS_PORT" "$VPS_USER@$VPS_HOST" \
+            "bash -se -- '$REPO' '$REF_NAME' '$VPS_VERDECORA_BOT_DIR' '$VPS_WEB_FOLDERS_DIR'" << 'EOF'
+
+          set -e
+
+          REPO="$1"
+          REF_NAME="$2"
+          VERDECORA_BOT_DIR="${3:-$HOME/verdecora-bot}"
+          WEB_FOLDERS_DIR="${4:-$HOME/web-folders}"
+
+          # --- Update verdecora-bot repo ---
+          mkdir -p "$VERDECORA_BOT_DIR"
+          cd "$VERDECORA_BOT_DIR"
+
+          if [ ! -d .git ]; then
+            git clone "https://github.com/$REPO.git" .
+          fi
+
+          git fetch origin --prune
+          git checkout "$REF_NAME"
+          git reset --hard "origin/$REF_NAME"
+
+          # --- Rebuild from web-folders shared stack ---
+          if [ ! -d "$WEB_FOLDERS_DIR/.git" ]; then
+            echo "web-folders repo is missing at $WEB_FOLDERS_DIR"
+            exit 1
+          fi
+
+          cd "$WEB_FOLDERS_DIR"
+
+          git fetch origin --prune
+          if git show-ref --verify --quiet refs/remotes/origin/main; then
+            git checkout main
+            git reset --hard origin/main
+          else
+            git pull --ff-only
+          fi
+
+          if ! docker compose config --services | grep -qx "verdecora-bot"; then
+            echo "verdecora-bot service not found in web-folders docker-compose"
+            exit 1
+          fi
+
+          echo "Building verdecora-bot..."
+          docker compose build verdecora-bot
+          docker compose up -d --remove-orphans verdecora-bot
+
+          echo "Verifying container is running..."
+          sleep 5
+          if ! docker compose ps verdecora-bot | grep -q "running\|Up"; then
+            echo "verdecora-bot failed to start"
+            docker compose logs --no-color --tail=50 verdecora-bot
+            exit 1
+          fi
+
+          docker compose ps verdecora-bot
+          EOF
+
+      - name: Deploy notification
+        if: success()
+        run: echo "✅ verdecora-bot deployed to ${{ secrets.VPS_HOST }} successfully!"
+
+      - name: Deploy failed notification
+        if: failure()
+        run: echo "❌ verdecora-bot deployment failed!"
+
+# --- Required GitHub Secrets ---
+# VPS_SSH_KEY            - Private SSH key for deployment server access
+# VPS_HOST               - Deployment server hostname or IP
+# VPS_USER               - SSH username on deployment server
+# VPS_PORT               - SSH port (default: 22)
+# VPS_WEB_FOLDERS_DIR    - Path to web-folders repo on VPS
+# VPS_VERDECORA_BOT_DIR  - Path to verdecora-bot repo on VPS
+#
+# Runtime vars are stored in web-folders/.env on VPS:
+# VERDECORA_TELEGRAM_TOKEN, VERDECORA_CHAT_ID, VERDECORA_CHECK_INTERVAL
