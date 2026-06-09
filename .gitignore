@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environment
+verdecoraenv/
+venv/
+env/
+.venv/
+
+# Environment variables
+.env
+.env.*
+
+# JetBrains IDE
+.idea/
+
+# Docker
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
